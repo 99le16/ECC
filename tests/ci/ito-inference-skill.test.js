@@ -33,60 +33,66 @@ function test(name, fn) {
 console.log("\n=== Testing Itô inference skill lifecycle ===\n");
 
 const results = [
-  test("uses the canonical serving trigger and fails closed while unavailable", () => {
+  test("uses the canonical serving trigger and labels the unavailable acceptance contract", () => {
     const skill = read("skills/ito-inference/SKILL.md");
     assert.match(skill, /^name: ito-inference$/m);
     assert.match(skill, /self-host|serve a model|OpenAI-compatible endpoint/i);
-    assert.match(skill, /requests naming .*ito-serve/i);
     assert.match(skill, /completed booking/i);
     assert.match(skill, /never books, reserves,\s+or spends/i);
-    assert.match(skill, /serving is unavailable today/i);
-    assert.match(skill, /report the\s+missing capability and return/i);
-    assert.match(skill, /stop before authentication/i);
-    assert.match(skill, /no `serve` verb/i);
-    assert.match(skill, /`inference`.*unsupported compatibility\s+probe/i);
-    assert.match(skill, /never substitute a\s+local runner, SSH helper, browser workflow, purchase endpoint/i);
+    assert.match(skill, /ecc ito serve/i);
+    assert.match(skill, /target acceptance contract/i);
+    assert.match(skill, /not a live provider adapter or execution claim/i);
+    assert.match(skill, /execution is \*\*NOT READY\*\*/i);
+    assert.match(skill, /--max-incremental-cost-usd 0/i);
+    assert.match(skill, /accounting is not implemented/i);
+    assert.match(skill, /rejects every other value before\s+starting the canonical CLI/i);
+    assert.match(skill, /never substitute direct SSH, a local runner, or a purchase\s+endpoint/i);
     assert.doesNotMatch(skill, /ssh\s+root@|serve-status\.sh/i);
     for (const gate of [
-      /server-verified completed\s+booking/i,
-      /fresh serving eligibility/i,
-      /single-use confirmation/i,
-      /account, action, manifest, and\s+cost/i,
+      /server-verified, active compute entitlement/i,
+      /single-use same-origin confirmation/i,
       /idempotency/i,
-      /status, logs, metrics, cancel, and cleanup/i,
-      /structured JSON/i,
-      /ambiguous transport/i,
-      /reject symlinks/i,
-      /without following links/i,
-      /hash bytes from the opened descriptor/i,
-      /digest must exactly equal/i,
+      /workload-status/i,
+      /workload-cancel/i,
+      /workload-cleanup/i,
     ]) assert.match(skill, gate);
-    assert.match(skill, /--confirmation-ref <opaque-non-authorizing-reference>/i);
     assert.doesNotMatch(skill, /--confirmation-token|--api-key|--access-token/i);
   }),
-  test("keeps unsupported serving outside the executable bridge", () => {
+  test("delegates typed serving without confirmation transport", () => {
     const bridge = read("scripts/ito.js");
-    assert.match(bridge, /SUPPORTED_COMMANDS[^\n]+login[^\n]+auth[^\n]+find[^\n]+status[^\n]+evals/);
-    assert.doesNotMatch(bridge, /SUPPORTED_COMMANDS[^\n]+serve/);
-    assert.match(bridge, /Unsupported Itô command/);
+    const environment = read("scripts/lib/ito-environment.js");
+    assert.match(bridge, /SUPPORTED_COMMANDS[\s\S]+?"serve"[\s\S]+?"train"[\s\S]+?"workload-status"/);
+    assert.match(bridge, /--max-incremental-cost-usd must be exactly 0/i);
+    assert.doesNotMatch(bridge, /ITO_WORKLOAD_CONFIRMATION_TOKEN|X-Ito-Workload-Confirmation/);
+    assert.doesNotMatch(environment, /ITO_WORKLOAD_CONFIRMATION_TOKEN/);
+    assert.doesNotMatch(`${bridge}\n${environment}`, /--confirm(?:ation)?(?:-token)?\b/i);
 
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ecc-ito-serve-reject-"));
     try {
       const canonicalDir = path.join(fixtureRoot, "cli", "ito-compute-cli", "dist", "bin");
       fs.mkdirSync(canonicalDir, { recursive: true });
-      const marker = path.join(fixtureRoot, "spawned");
+      const marker = path.join(fixtureRoot, "invocation.json");
       const executable = path.join(canonicalDir, "ito.js");
-      fs.writeFileSync(executable, `require("fs").writeFileSync(${JSON.stringify(marker)}, "spawned");\n`);
+      fs.writeFileSync(executable, `require("fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ argv: process.argv.slice(2), confirmation: process.env.ITO_WORKLOAD_CONFIRMATION_TOKEN }));\n`);
       const result = spawnSync(process.execPath, [
         path.join(REPO_ROOT, "scripts", "ecc.js"), "ito", "serve",
-        "--booking", "booking_test", "--model", "model_test",
+        "--entitlement", "ent_test", "--artifact-ref", "model@sha256:test",
+        "--image-digest", `sha256:${"d".repeat(64)}`,
+        "--max-runtime-seconds", "300", "--max-incremental-cost-usd", "0",
+        "--idempotency-key", "idem_test_001",
       ], {
         encoding: "utf8",
         env: { ...process.env, ECC_ITO_CLI_EXECUTABLE: executable },
       });
-      assert.notStrictEqual(result.status, 0);
-      assert.match(result.stderr, /Unsupported Itô command "serve"/);
-      assert.ok(!fs.existsSync(marker), "unsupported serve spawned the canonical child");
+      assert.strictEqual(result.status, 0, result.stderr);
+      const invocation = JSON.parse(fs.readFileSync(marker, "utf8"));
+      assert.deepStrictEqual(invocation.argv, [
+        "serve", "--entitlement", "ent_test", "--artifact-ref", "model@sha256:test",
+        "--image-digest", `sha256:${"d".repeat(64)}`,
+        "--max-runtime-seconds", "300", "--max-incremental-cost-usd", "0",
+        "--idempotency-key", "idem_test_001",
+      ]);
+      assert.strictEqual(invocation.confirmation, undefined);
     } finally {
       fs.rmSync(fixtureRoot, { recursive: true, force: true });
     }

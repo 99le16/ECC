@@ -14,7 +14,6 @@ const { spawn, spawnSync } = require("child_process");
 const REPO_ROOT = path.join(__dirname, "..", "..");
 const ECC_SCRIPT = path.join(REPO_ROOT, "scripts", "ecc.js");
 const ITO_SCRIPT = path.join(REPO_ROOT, "scripts", "ito.js");
-const CANONICAL_PACKAGE = "Ito-Markets/ito-cloud-runtime/cli/ito-compute-cli";
 const {
   NODE_QUALIFICATION_TIMEOUT_MS,
 } = require("../../scripts/ito");
@@ -64,18 +63,12 @@ function runCliAndObserveFirstOutput(args, environment = {}) {
   });
 }
 
-function makeItoProbe(exitCode = 0) {
+function makeItoProbe(exitCode = 0, installation = "repository") {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ecc-ito-cli-"));
   const log = path.join(directory, "invocation.json");
-  const script = path.join(
-    directory,
-    "ito-cloud-runtime",
-    "cli",
-    "ito-compute-cli",
-    "dist",
-    "bin",
-    "ito.js"
-  );
+  const script = installation === "global-npm"
+    ? path.join(directory, "lib", "node_modules", "ito-compute-cli", "dist", "bin", "ito.js")
+    : path.join(directory, "ito-cloud-runtime", "cli", "ito-compute-cli", "dist", "bin", "ito.js");
   const executable = script;
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.writeFileSync(
@@ -151,6 +144,133 @@ async function main() {
         assert.strictEqual(invocation.env.ITO_API_URL, "https://compute.example.test");
       } finally {
         fs.rmSync(probe.directory, { recursive: true, force: true });
+      }
+    }],
+    ["forwards typed workloads while stripping confirmation and unrelated secrets", () => {
+      const args = [
+        "ito", "serve",
+        "--entitlement", "ent_001",
+        "--artifact-ref", "model:hf-test@sha256:abc",
+        "--image-digest", `sha256:${"d".repeat(64)}`,
+        "--max-runtime-seconds", "300",
+        "--max-incremental-cost-usd", "0",
+        "--idempotency-key", "idem_001",
+      ];
+      const allowed = makeItoProbe();
+      try {
+        const result = runCli(args, {
+          ECC_ITO_CLI_EXECUTABLE: allowed.executable,
+          ITO_WORKLOAD_CONFIRMATION_TOKEN: "one-time-human-confirmation",
+          ITO_API_KEY: `ito_${"a".repeat(32)}`,
+          AWS_SECRET_ACCESS_KEY: "must-not-cross",
+          HF_TOKEN: "must-not-cross",
+          SSH_AUTH_SOCK: "/tmp/must-not-cross.sock",
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        const invocation = readInvocation(allowed);
+        assert.deepStrictEqual(invocation.argv, args.slice(1));
+        assert.strictEqual(invocation.env.ITO_WORKLOAD_CONFIRMATION_TOKEN, undefined);
+        assert.strictEqual(invocation.env.AWS_SECRET_ACCESS_KEY, undefined);
+        assert.strictEqual(invocation.env.HF_TOKEN, undefined);
+        assert.strictEqual(invocation.env.SSH_AUTH_SOCK, undefined);
+      } finally {
+        fs.rmSync(allowed.directory, { recursive: true, force: true });
+      }
+    }],
+    ["accepts the verified global npm package entry without relaxing the canonical tail", () => {
+      const probe = makeItoProbe(0, "global-npm");
+      try {
+        const result = runCli(["ito", "status"], {
+          ECC_ITO_CLI_EXECUTABLE: probe.executable,
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.deepStrictEqual(readInvocation(probe).argv, ["status"]);
+        assert.match(probe.executable, /node_modules[\\/]ito-compute-cli[\\/]dist[\\/]bin[\\/]ito\.js$/);
+      } finally {
+        fs.rmSync(probe.directory, { recursive: true, force: true });
+      }
+    }],
+    ["requires a zero incremental-cost ceiling before workload spawn", () => {
+      for (const value of ["0.0", "00", "-0", "0.01", "1"]) {
+        const probe = makeItoProbe();
+        try {
+          const result = runCli([
+            "ito", "serve",
+            "--entitlement", "ent_001",
+            "--artifact-ref", "model:hf-test@sha256:abc",
+            "--image-digest", `sha256:${"d".repeat(64)}`,
+            "--max-runtime-seconds", "300",
+            "--max-incremental-cost-usd", value,
+            "--idempotency-key", "idem_001",
+          ], { ECC_ITO_CLI_EXECUTABLE: probe.executable });
+          assert.notStrictEqual(result.status, 0, value);
+          assert.match(result.stderr, /must be exactly 0/i);
+          assert.ok(!fs.existsSync(probe.log), `${value} reached the canonical child`);
+        } finally {
+          fs.rmSync(probe.directory, { recursive: true, force: true });
+        }
+      }
+    }],
+    ["rejects untyped workload, node-access, and secret arguments before spawning", () => {
+      const base = [
+        "ito", "train",
+        "--entitlement", "ent_001",
+        "--artifact-ref", "training:manifest_001",
+        "--image-digest", `sha256:${"d".repeat(64)}`,
+        "--max-runtime-seconds", "300",
+        "--max-incremental-cost-usd", "0",
+        "--idempotency-key", "idem_001",
+      ];
+      for (const extra of [
+        ["--ssh-key", "/tmp/id_ed25519"],
+        ["--node", "gpu-01"],
+        ["--token", "secret-in-argv"],
+        ["--command", "curl metadata"],
+        ["positional-command"],
+      ]) {
+        const probe = makeItoProbe();
+        try {
+          const result = runCli([...base, ...extra], {
+            ECC_ITO_CLI_EXECUTABLE: probe.executable,
+          });
+          assert.notStrictEqual(result.status, 0, extra.join(" "));
+          assert.match(result.stderr, /only typed workload options/i);
+          assert.ok(!fs.existsSync(probe.log), `${extra[0]} must be rejected before spawn`);
+        } finally {
+          fs.rmSync(probe.directory, { recursive: true, force: true });
+        }
+      }
+    }],
+    ["keeps confirmation start-only and types cancellation and cleanup", () => {
+      for (const command of ["workload-status", "workload-cancel", "workload-cleanup"]) {
+        const probe = makeItoProbe();
+        try {
+          const result = runCli(["ito", command, "--run", "run_001"], {
+            ECC_ITO_CLI_EXECUTABLE: probe.executable,
+            ITO_API_KEY: "ito_test_key",
+            ITO_WORKLOAD_CONFIRMATION_TOKEN: "must-not-cross",
+            SSH_AUTH_SOCK: "/tmp/must-not-cross.sock",
+          });
+          assert.strictEqual(result.status, 0, result.stderr);
+          const invocation = readInvocation(probe);
+          assert.deepStrictEqual(invocation.argv, [command, "--run", "run_001"]);
+          assert.strictEqual(invocation.env.ITO_WORKLOAD_CONFIRMATION_TOKEN, undefined);
+          assert.strictEqual(invocation.env.SSH_AUTH_SOCK, undefined);
+        } finally {
+          fs.rmSync(probe.directory, { recursive: true, force: true });
+        }
+
+        const denied = makeItoProbe();
+        try {
+          const result = runCli(["ito", command, "--run", "run_001", "--force"], {
+            ECC_ITO_CLI_EXECUTABLE: denied.executable,
+          });
+          assert.notStrictEqual(result.status, 0);
+          assert.match(result.stderr, /only --run <id>/i);
+          assert.ok(!fs.existsSync(denied.log));
+        } finally {
+          fs.rmSync(denied.directory, { recursive: true, force: true });
+        }
       }
     }],
     ["forwards the canonical login browser opt-out without performing browser automation", () => {
@@ -445,6 +565,13 @@ async function main() {
         "ITO_ALLOW_FILE_TOKEN",
         "ITO_TOKEN_FILE",
       ]);
+      for (const command of ["login", "auth", "find", "status", "serve", "train", "workload-status", "workload-cancel", "workload-cleanup"]) {
+        const isolated = createSafeItoInvocationEnvironment(
+          { ITO_WORKLOAD_CONFIRMATION_TOKEN: "must-not-cross" },
+          [command],
+        );
+        assert.strictEqual(isolated.ITO_WORKLOAD_CONFIRMATION_TOKEN, undefined, command);
+      }
       const safe = createSafeItoInvocationEnvironment(
         {
           PATH: process.env.PATH,
@@ -480,7 +607,7 @@ async function main() {
             ECC_ITO_CLI_EXECUTABLE: probe.executable,
           });
           assert.notStrictEqual(result.status, 0, command);
-          assert.match(result.stderr, /only login, logout, auth, find, status, and evals/i);
+          assert.match(result.stderr, /only login, logout, auth, find, status, evals, serve, train/i);
           assert.ok(!fs.existsSync(probe.log), `${command} must not spawn the Itô CLI`);
         } finally {
           fs.rmSync(probe.directory, { recursive: true, force: true });
@@ -509,8 +636,8 @@ async function main() {
         });
         assert.notStrictEqual(result.status, 0);
         assert.match(result.stderr, /canonical ito-compute-cli is unpublished/i);
-        assert.match(result.stderr, new RegExp(CANONICAL_PACKAGE.replaceAll("/", "\\/")));
-        assert.match(result.stderr, /npm run check/);
+        assert.match(result.stderr, /official Itô release record/i);
+        assert.match(result.stderr, /publisher, provenance, and integrity/i);
         assert.match(result.stderr, /ECC_ITO_CLI_EXECUTABLE/);
         assert.match(result.stderr, /explicit absolute/i);
         assert.match(result.stderr, /unpublished/i);
@@ -624,6 +751,24 @@ async function main() {
         fs.rmSync(directory, { recursive: true, force: true });
       }
     }],
+    ["rejects a node_modules near-miss outside ito-compute-cli", () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ecc-hostile-npm-near-miss-"));
+      const decoy = path.join(directory, "node_modules", "other-package", "dist", "bin", "ito.js");
+      const marker = path.join(directory, "spawned");
+      try {
+        fs.mkdirSync(path.dirname(decoy), { recursive: true });
+        fs.writeFileSync(decoy, `require("fs").writeFileSync(${JSON.stringify(marker)}, "spawned");\n`);
+        const result = runCli(["ito", "auth"], {
+          ECC_ITO_CLI_EXECUTABLE: decoy,
+          ITO_API_KEY: "must-not-cross",
+        });
+        assert.notStrictEqual(result.status, 0);
+        assert.match(result.stderr, /canonical dist\/bin\/ito\.js/i);
+        assert.ok(!fs.existsSync(marker));
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }],
     ["rejects a relative executable override instead of searching or guessing", () => {
       const result = runCli(["ito", "status"], {
         ECC_ITO_CLI_EXECUTABLE: "ito",
@@ -662,7 +807,11 @@ async function main() {
         assert.match(result.stdout, /ito_auth/);
         assert.match(result.stdout, /ito_find/);
         assert.match(result.stdout, /ito_status/);
-        assert.match(result.stdout, new RegExp(CANONICAL_PACKAGE.replaceAll("/", "\\/")));
+        assert.match(result.stdout, /npm install --global ito-compute-cli@0\.1\.0/);
+        assert.match(result.stdout, /\$\(npm root --global\)\/ito-compute-cli\/dist\/bin\/ito\.js/);
+        assert.match(result.stdout, /--max-incremental-cost-usd exactly 0/i);
+        assert.match(result.stdout, /publisher, provenance, and expected integrity/i);
+        assert.doesNotMatch(result.stdout, /git clone/i);
         assert.match(result.stdout, /unpublished/i);
         assert.match(result.stdout, /never discovers[^\n]*through PATH/i);
         assert.match(result.stdout, /device authorization/i);

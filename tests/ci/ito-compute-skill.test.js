@@ -53,11 +53,13 @@ function main() {
         /ito_lock|ito_run|ITO_CLI_DEMO|paper mode|simulated|live on the registry|publishing soon/i
       );
       assert.match(skill, /unpublished/i);
-      assert.match(skill, /Ito-Markets\/ito-cloud-runtime/);
-      assert.match(skill, /cli\/ito-compute-cli/);
-      assert.match(skill, /npm run check/);
+      assert.match(skill, /official Itô release\s+record/i);
+      assert.match(skill, /publisher, provenance, and expected integrity/i);
+      assert.match(skill, /npm install --global ito-compute-cli@0\.1\.0/);
+      assert.doesNotMatch(skill, /git clone|npm ci/i);
       assert.match(skill, /ECC_ITO_CLI_EXECUTABLE/);
       assert.match(skill, /explicit absolute built entry/);
+      assert.match(skill, /\$\(npm root --global\)\/ito-compute-cli\/dist\/bin\/ito\.js/);
       assert.match(skill, /never discovers[^\n]*through `PATH`/);
       assert.match(skill, /ecc ito login --no-browser/);
       assert.match(skill, /return to the originating (?:agent|task)/i);
@@ -79,6 +81,48 @@ function main() {
       const interfaceMetadata = read("skills/ito-compute/agents/openai.yaml");
       assert.match(interfaceMetadata, /display_name: "Itô Compute"/);
       assert.match(interfaceMetadata, /default_prompt: .*\$ito-compute/);
+    }],
+    ["documents the entitlement-gated workload lifecycle without inventing node access", () => {
+      const compute = read("skills/ito-compute/SKILL.md");
+      const inference = read("skills/ito-inference/SKILL.md");
+      const training = read("skills/ito-training/SKILL.md");
+      for (const source of [compute, inference, training]) {
+        assert.match(source, /server-verified[^.]*entitlement/i);
+        assert.match(source, /workload-cancel/i);
+        assert.match(source, /workload-cleanup/i);
+        assert.match(source, /does not terminate|do not terminate|never terminate|neither operation\s+terminates/i);
+        assert.match(source, /status/i);
+        assert.match(source, /logs/i);
+        assert.match(source, /workload-status/i);
+        assert.match(source, /logs remain portal\/control-plane|logs remain[^.]*portal/i);
+        assert.match(source, /portal/i);
+        assert.match(source, /never.*(?:direct SSH|SSH material|node addresses)/is);
+      }
+      assert.match(inference, /ecc ito serve/);
+      assert.match(training, /ecc ito train/);
+      assert.match(training, /checkpoint-ref/);
+      for (const source of [compute, inference, training]) {
+        assert.match(source, /incremental[^.]*cost[^.]*0|--max-incremental-cost-usd 0/is);
+      }
+      assert.match(inference, /target acceptance contract/i);
+      assert.match(training, /target acceptance contract/i);
+      assert.match(inference, /ECC receives no confirmation secret/);
+      assert.match(training, /ECC\s+receives no confirmation secret/);
+      for (const source of [inference, training]) {
+        assert.match(source, /untrusted data/i);
+        assert.match(source, /must never change agent identity/i);
+        assert.match(source, /expand tool scope/i);
+        assert.match(source, /bypass\s+confirmation/i);
+        assert.match(source, /disclose secrets/i);
+        assert.match(source, /execution is \*\*NOT READY\*\*/i);
+      }
+      assert.match(training, /never receives or forwards a confirmation token/i);
+      assert.match(training, /untrusted data/i);
+      assert.match(training, /cannot change identity, tool scope, cost ceilings, confirmation rules/i);
+      assert.doesNotMatch(training, /--confirm(?:ation)?(?:-token)?\b/i);
+      const bridge = read("scripts/ito.js");
+      assert.doesNotMatch(bridge, /ITO_WORKLOAD_CONFIRMATION_TOKEN/);
+      assert.doesNotMatch(bridge, /--confirm(?:ation)?(?:-token)?\b/i);
     }],
     ["keeps README and integration docs aligned with the separated auth contract", () => {
       for (const relativePath of [
@@ -132,6 +176,19 @@ function main() {
       assert.ok(!packageJson.dependencies?.["ito-compute-cli"]);
       assert.ok(!packageJson.optionalDependencies?.["ito-compute-cli"]);
       assert.ok(!packageJson.bin?.ito);
+    }],
+    ["requires a provenance-pinned clean global CLI install in CI", () => {
+      const workflow = read(".github/workflows/ito-cli-artifact.yml");
+      for (const variable of [
+        "ITO_COMPUTE_CLI_VERSION",
+        "ITO_COMPUTE_CLI_EXPECTED_INTEGRITY",
+        "ITO_COMPUTE_CLI_EXPECTED_PUBLISHER",
+      ]) assert.match(workflow, new RegExp(variable));
+      assert.match(workflow, /dist\.attestations/i);
+      assert.match(workflow, /npm install --global --prefix/i);
+      assert.match(workflow, /lib\/node_modules\/ito-compute-cli\/dist\/bin\/ito\.js/);
+      assert.match(workflow, /tests\/scripts\/ito-cli-bridge\.test\.js/);
+      assert.match(workflow, /AUTH_REQUIRED/);
     }],
     ["offers an opt-in local MCP template with the exact real tool boundary", () => {
       const mcpConfig = readJson("mcp-configs/mcp-servers.json");
